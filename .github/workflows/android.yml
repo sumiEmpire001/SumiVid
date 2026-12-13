@@ -2,7 +2,7 @@ name: Android build and tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2.4-player-upgrade]
   pull_request:
   workflow_dispatch:
 
