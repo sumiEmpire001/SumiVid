@@ -35,6 +35,9 @@ public class PlayerActivity extends Activity {
   long restorePos = 0;
   int scale = 0;
   float speed = 1;
+  boolean fastHold;
+  int boostPercent = 100;
+  android.media.audiofx.LoudnessEnhancer booster;
   String subtitleUri = null;
   AudioManager audio;
   Handler handler = new Handler(Looper.getMainLooper());
@@ -190,7 +193,8 @@ public class PlayerActivity extends Activity {
     title = Ui.text(this, names.get(index), 15, Color.WHITE);
     title.setMaxLines(1);
     heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-    Button more = Ui.button(this, "More", () -> menu());
+    Button more = Ui.button(this, "⋮", () -> menu());
+    more.setContentDescription("Playback tools");
     heading.addView(more, new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 42)));
     HorizontalScrollView hs = new HorizontalScrollView(this);
     hs.setHorizontalScrollBarEnabled(false);
@@ -199,18 +203,25 @@ public class PlayerActivity extends Activity {
     top.addView(hs);
     add(controls, "−10s", () -> seek(-seekStep()));
     add(controls, "+10s", () -> seek(seekStep()));
-    add(controls, "Speed", () -> speeds());
-    add(controls, "Fit", () -> aspect());
+    add(controls, "◴", () -> speeds());
+    controls.getChildAt(2).setContentDescription("Playback speed");
+    add(controls, "⛶", () -> aspect());
+    controls.getChildAt(3).setContentDescription("Fit mode");
     add(
         controls,
-        "Rotate",
+        "↻",
         () ->
             setRequestedOrientation(
                 getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
                     ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
-    add(controls, "Float", () -> pip());
-    lock = Ui.button(this, "Lock", () -> toggleLock());
+    controls.getChildAt(4).setContentDescription("Rotate");
+    add(controls, "▣", () -> pip());
+    controls.getChildAt(5).setContentDescription("Picture in picture");
+    add(controls, "♪", () -> volumeDialog());
+    controls.getChildAt(6).setContentDescription("Volume boost");
+    lock = Ui.button(this, "🔒", () -> toggleLock());
+    lock.setContentDescription("Lock");
     FrameLayout.LayoutParams lp =
         new FrameLayout.LayoutParams(
             Ui.dp(this, 72), Ui.dp(this, 42), Gravity.END | Gravity.CENTER_VERTICAL);
@@ -243,6 +254,16 @@ public class PlayerActivity extends Activity {
               public boolean onSingleTapConfirmed(android.view.MotionEvent e) {
                 if (!locked) view.performClick();
                 return true;
+              }
+
+              @Override
+              public void onLongPress(MotionEvent e) {
+                if (!locked && !dragged && player != null && player.isPlaying()
+                    && (e.getX() < view.getWidth() * .4f || e.getX() > view.getWidth() * .6f)) {
+                  fastHold = true;
+                  player.setPlaybackSpeed(2f);
+                  notice("2×");
+                }
               }
 
               @Override
@@ -403,6 +424,11 @@ public class PlayerActivity extends Activity {
     player.addListener(
         new Player.Listener() {
           @Override
+          public void onAudioSessionIdChanged(int id) {
+            attachBooster(id);
+          }
+
+          @Override
           public void onRepeatModeChanged(int repeatMode) {
             player.setPauseAtEndOfMediaItems(
                 repeatMode == Player.REPEAT_MODE_OFF && !prefs.getBoolean("autonext", true));
@@ -492,6 +518,7 @@ public class PlayerActivity extends Activity {
     player.setPlaybackSpeed(speed);
     displaySettings();
     player.prepare();
+    attachBooster(player.getAudioSessionId());
     player.setPlayWhenReady(restorePlay);
     markSeen();
     prepared = true;
@@ -558,6 +585,66 @@ public class PlayerActivity extends Activity {
     notice((delta < 0 ? "−" : "+") + Math.abs(delta / 1000) + " seconds");
   }
 
+  void endFastHold() {
+    if (fastHold && player != null) player.setPlaybackSpeed(speed);
+    fastHold = false;
+  }
+
+  void releaseBooster() {
+    if (booster != null) {
+      booster.release();
+      booster = null;
+    }
+  }
+
+  void attachBooster(int id) {
+    releaseBooster();
+    if (id <= 0) return;
+    try {
+      booster = new android.media.audiofx.LoudnessEnhancer(id);
+      applyBoost();
+    } catch (RuntimeException e) {
+      releaseBooster();
+    }
+  }
+
+  void applyBoost() {
+    if (booster == null) return;
+    try {
+      booster.setTargetGain((int) Math.round(2000 * Math.log10(boostPercent / 100.0)));
+      booster.setEnabled(boostPercent > 100);
+    } catch (RuntimeException e) {
+      releaseBooster();
+    }
+  }
+
+  void volumeDialog() {
+    if (booster == null) {
+      notice("Audio boost unavailable on this device or audio route");
+      return;
+    }
+    LinearLayout panel = new LinearLayout(this);
+    panel.setOrientation(LinearLayout.VERTICAL);
+    TextView label = Ui.text(this, boostPercent + "%", 18, Ui.GREEN);
+    panel.addView(label);
+    SeekBar bar = new SeekBar(this);
+    bar.setMax(100);
+    bar.setProgress(boostPercent - 100);
+    panel.addView(bar);
+    panel.addView(Ui.text(this, "High volume may damage hearing or cause distortion.", 14, Ui.MUTED));
+    bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+      public void onProgressChanged(SeekBar b, int p, boolean fromUser) {
+        boostPercent = 100 + p;
+        applyBoost();
+        label.setText(boostPercent + "%");
+      }
+      public void onStartTrackingTouch(SeekBar b) {}
+      public void onStopTrackingTouch(SeekBar b) {}
+    });
+    new PlayerDialogBuilder(this).setTitle("Audio boost").setView(panel)
+        .setPositiveButton("OK", null).show();
+  }
+
   void speeds() {
     String[] opts = {"0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×", "3×"};
     float[] values = {.25f, .5f, .75f, 1, 1.25f, 1.5f, 1.75f, 2, 3};
@@ -592,7 +679,8 @@ public class PlayerActivity extends Activity {
     locked = !locked;
     view.setUseController(!locked);
     top.setVisibility(locked ? View.GONE : View.VISIBLE);
-    lock.setText(locked ? "Unlock" : "Lock");
+    lock.setText(locked ? "🔓" : "🔒");
+    lock.setContentDescription(locked ? "Unlock" : "Lock");
     if (!locked) view.showController();
   }
 
@@ -683,7 +771,8 @@ public class PlayerActivity extends Activity {
                   new PlayerDialogBuilder(this)
                       .setTitle("Make yourself comfortable")
                       .setMessage(
-                          "Double-tap left/right: your chosen seek interval\n"
+                          "Hold left/right: temporary 2× speed\n"
+                              + "Double-tap left/right: your chosen seek interval\n"
                               + "Swipe horizontally: seek\n"
                               + "Swipe up/down on left: brightness\n"
                               + "Swipe up/down on right: volume\n"
@@ -839,6 +928,10 @@ public class PlayerActivity extends Activity {
     if (locked) return true;
     detector.onTouchEvent(e);
     if (player == null) return true;
+    if (fastHold) {
+      if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) endFastHold();
+      return true;
+    }
     if (e.getAction() == MotionEvent.ACTION_DOWN) {
       downX = e.getX();
       downY = e.getY();
@@ -956,6 +1049,7 @@ public class PlayerActivity extends Activity {
   @Override
   protected void onPause() {
     super.onPause();
+    endFastHold();
     if (player != null && !isInPictureInPictureMode()) {
       if (!lifecyclePaused) restorePlay = player.getPlayWhenReady();
       lifecyclePaused = true;
@@ -973,6 +1067,7 @@ public class PlayerActivity extends Activity {
       save();
       capturePlaybackState();
       view.setPlayer(null);
+      releaseBooster();
       player.release();
       player = null;
     }
@@ -1021,6 +1116,7 @@ public class PlayerActivity extends Activity {
     handler.removeCallbacksAndMessages(null);
     if (player != null) {
       save();
+      releaseBooster();
       player.release();
       player = null;
     }
