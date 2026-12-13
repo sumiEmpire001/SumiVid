@@ -36,6 +36,7 @@ public class PlayerActivity extends Activity {
   int scale = 0;
   float speed = 1;
   boolean fastHold;
+  int enhancement = 0;
   int boostPercent = 100;
   android.media.audiofx.LoudnessEnhancer booster;
   String subtitleUri = null;
@@ -148,6 +149,7 @@ public class PlayerActivity extends Activity {
             ? SettingsRules.speed(prefs.getFloat("speed", 1))
             : 1;
     scale = SettingsRules.fit(prefs.getInt("scale", 0));
+    enhancement = Math.max(0, Math.min(2, prefs.getInt("enhancement", 0)));
     if (b != null) {
       index = b.getInt("index", index);
       restorePos = b.getLong("position");
@@ -220,6 +222,8 @@ public class PlayerActivity extends Activity {
     controls.getChildAt(5).setContentDescription("Picture in picture");
     add(controls, "♪", () -> volumeDialog());
     controls.getChildAt(6).setContentDescription("Volume boost");
+    add(controls, "✦", () -> enhancementDialog());
+    controls.getChildAt(7).setContentDescription("Video enhancement");
     lock = Ui.button(this, "🔒", () -> toggleLock());
     lock.setContentDescription("Lock");
     FrameLayout.LayoutParams lp =
@@ -410,7 +414,7 @@ public class PlayerActivity extends Activity {
     if (player != null) return;
     resumePending = true;
     player =
-        new ExoPlayer.Builder(this)
+        new ExoPlayer.Builder(this, new androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true))
             .setSeekBackIncrementMs(seekStep())
             .setSeekForwardIncrementMs(seekStep())
             .build();
@@ -445,6 +449,14 @@ public class PlayerActivity extends Activity {
 
           @Override
           public void onPlayerError(PlaybackException e) {
+            if (enhancement != 0) {
+              enhancement = 0;
+              prefs.edit().putInt("enhancement", 0).apply();
+              player.setVideoEffects(Collections.emptyList());
+              player.prepare();
+              notice("Enhancement disabled for compatibility");
+              return;
+            }
             if (isFinishing()
                 || isDestroyed()
                 || (playbackError != null && playbackError.isShowing())) return;
@@ -517,6 +529,7 @@ public class PlayerActivity extends Activity {
     player.setPauseAtEndOfMediaItems(!prefs.getBoolean("autonext", true));
     player.setPlaybackSpeed(speed);
     displaySettings();
+    applyEnhancement();
     player.prepare();
     attachBooster(player.getAudioSessionId());
     player.setPlayWhenReady(restorePlay);
@@ -583,6 +596,35 @@ public class PlayerActivity extends Activity {
     }
     player.seekTo(PlaybackMath.seek(player.getCurrentPosition(), delta, d));
     notice((delta < 0 ? "−" : "+") + Math.abs(delta / 1000) + " seconds");
+  }
+
+  void enhancementDialog() {
+    new PlayerDialogBuilder(this).setTitle("Video enhancement")
+        .setSingleChoiceItems(new String[]{"Original", "Natural clarity", "Vivid clarity"}, enhancement,
+            (d, w) -> {
+              enhancement = w;
+              prefs.edit().putInt("enhancement", w).apply();
+              applyEnhancement();
+              d.dismiss();
+              notice(w == 0 ? "Original video" : "Enhancement on");
+            }).setNegativeButton("Cancel", null).show();
+  }
+
+  void applyEnhancement() {
+    if (player == null) return;
+    try {
+      List<Effect> effects = new ArrayList<>();
+      if (enhancement > 0) {
+        effects.add(new androidx.media3.effect.Contrast(enhancement == 1 ? .10f : .20f));
+        effects.add(new androidx.media3.effect.HslAdjustment.Builder()
+            .adjustSaturation(enhancement == 1 ? 5f : 15f).build());
+      }
+      player.setVideoEffects(effects);
+    } catch (RuntimeException e) {
+      enhancement = 0;
+      prefs.edit().putInt("enhancement", 0).apply();
+      notice("Video enhancement unavailable");
+    }
   }
 
   void endFastHold() {
